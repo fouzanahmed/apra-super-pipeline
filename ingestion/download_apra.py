@@ -39,12 +39,32 @@ def _snake(name: str) -> str:
     return re.sub(r"\s+", "_", name.strip()).lower()
 
 
+# .xlsx files are ZIP archives, so every valid payload starts with the ZIP local-file signature.
+_XLSX_MAGIC = b"PK\x03\x04"
+
+
+def _validate_xlsx_payload(key: str, url: str, response: requests.Response) -> None:
+    """Raise ValueError if the response is not an .xlsx (e.g. APRA served an HTML page)."""
+    content_type = response.headers.get("Content-Type", "").lower()
+    if "text/html" in content_type:
+        raise ValueError(
+            f"APRA source {key!r} returned an HTML page (Content-Type: {content_type!r}) "
+            f"instead of an .xlsx file; the file may have moved. URL: {url}"
+        )
+    if not response.content.startswith(_XLSX_MAGIC):
+        raise ValueError(
+            f"APRA source {key!r} did not return an .xlsx file (payload does not start "
+            f"with the ZIP signature; first bytes: {response.content[:16]!r}). URL: {url}"
+        )
+
+
 def download_file(key: str, source: dict) -> Path:
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     dest = RAW_DIR / source["filename"]
     logger.info("Downloading %s -> %s", key, dest)
     r = requests.get(source["url"], timeout=120)
     r.raise_for_status()
+    _validate_xlsx_payload(key, source["url"], r)
     dest.write_bytes(r.content)
     logger.info("Saved %s (%.0f KB)", dest.name, len(r.content) / 1024)
     return dest
