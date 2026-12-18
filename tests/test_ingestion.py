@@ -25,7 +25,7 @@ os.environ.setdefault("POSTGRES_USER", "testuser")
 os.environ.setdefault("POSTGRES_PASSWORD", "testpass")
 
 import ingestion
-from ingestion import load_to_postgres, upload_to_s3, with_retry
+from ingestion import download_apra, load_to_postgres, upload_to_s3, with_retry
 from ingestion.download_apra import _snake, clean_excel
 from ingestion.load_to_postgres import _norm, _read_mysuper
 
@@ -113,6 +113,73 @@ def test_clean_excel_malformed_numeric_cell_becomes_silent_missing_value(tmp_pat
 
     assert df["return"].dtype == "float64"
     assert pd.isna(df.iloc[1]["return"])
+
+
+# ── download_apra.download_file payload validation ──────────────────────
+
+_SOURCE = {"url": "https://www.apra.gov.au/example.xlsx", "filename": "apra_test.xlsx"}
+
+
+class _FakeResponse:
+    def __init__(self, content: bytes, content_type: str):
+        self.content = content
+        self.headers = {"Content-Type": content_type}
+
+    def raise_for_status(self):
+        pass
+
+
+@pytest.fixture
+def fake_get(tmp_path, monkeypatch):
+    """Point RAW_DIR at tmp_path and make requests.get return a chosen fake response."""
+    monkeypatch.setattr(download_apra, "RAW_DIR", tmp_path)
+
+    def _install(response):
+        monkeypatch.setattr(download_apra.requests, "get", lambda *a, **k: response)
+
+    return _install
+
+
+def test_download_file_writes_valid_xlsx_payload(tmp_path, fake_get):
+    payload = _make_workbook({"Data": [["a", "b"]]})
+    fake_get(_FakeResponse(payload, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+
+    dest = download_apra.download_file("mysuper_quarterly", _SOURCE)
+
+    assert dest == tmp_path / "apra_test.xlsx"
+    assert dest.read_bytes() == payload
+
+
+def test_download_file_rejects_html_content_type(tmp_path, fake_get):
+    fake_get(_FakeResponse(b"<!DOCTYPE html><html>Page not found</html>", "text/html; charset=utf-8"))
+
+    with pytest.raises(ValueError, match="mysuper_quarterly") as exc:
+        download_apra.download_file("mysuper_quarterly", _SOURCE)
+
+    assert _SOURCE["url"] in str(exc.value)
+    assert "HTML" in str(exc.value)
+    assert not (tmp_path / "apra_test.xlsx").exists()
+
+
+def test_download_file_rejects_non_zip_bytes_even_with_xlsx_content_type(tmp_path, fake_get):
+    # A misconfigured server can label an error page as a spreadsheet; the magic bytes catch it.
+    fake_get(_FakeResponse(b"<html>Moved</html>", "application/octet-stream"))
+
+    with pytest.raises(ValueError, match="ZIP signature") as exc:
+        download_apra.download_file("annual_bulletin", _SOURCE)
+
+    assert "annual_bulletin" in str(exc.value)
+    assert _SOURCE["url"] in str(exc.value)
+    assert not (tmp_path / "apra_test.xlsx").exists()
+
+
+def test_download_file_rejects_html_content_type_even_with_zip_bytes(tmp_path, fake_get):
+    fake_get(_FakeResponse(b"PK\x03\x04rest", "text/html"))
+
+    with pytest.raises(ValueError, match="HTML"):
+        download_apra.download_file("fund_level_quarterly", _SOURCE)
+
+    assert not (tmp_path / "apra_test.xlsx").exists()
 
 
 # ── load_to_postgres._norm ───────────────────────────────────────────────
