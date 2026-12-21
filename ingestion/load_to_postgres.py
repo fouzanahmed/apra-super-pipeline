@@ -165,6 +165,12 @@ def _create_raw_schema(engine: Engine) -> None:
 
 
 def _write_table(engine: Engine, df: pd.DataFrame, table: str) -> None:
+    # A blank or malformed source file parses to 0 rows. Truncating and loading
+    # nothing would silently empty every downstream dbt mart, so fail before
+    # touching the database and keep the previous load in place.
+    if df.empty:
+        logger.error("Refusing to load 0 rows into %s; keeping existing data", table)
+        raise ValueError(f"Parsed 0 rows for {table}; refusing to truncate it")
     schema, tbl = table.split(".")
     # Truncate + append in one transaction instead of if_exists="replace":
     # "replace" DROPs the table, which Postgres refuses once dbt views depend on it.
