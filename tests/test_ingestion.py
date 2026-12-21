@@ -439,3 +439,50 @@ def test_load_all_retries_table_write_on_operational_error(monkeypatch, sleeps):
     assert db_down_once.calls == len(load_to_postgres.TABLES) + 1
     assert written == list(load_to_postgres.TABLES.values())
     assert sleeps == [2.0]
+
+
+# ── load_to_postgres empty-load guard ───────────────────────────────────
+
+class _NoWriteEngine:
+    """Engine stand-in that fails the test if anything opens a transaction."""
+
+    def begin(self):
+        raise AssertionError("database was touched for an empty load")
+
+
+def test_write_table_refuses_empty_frame_without_touching_db(caplog):
+    with pytest.raises(ValueError, match="0 rows for raw.apra_mysuper"):
+        load_to_postgres._write_table(_NoWriteEngine(), pd.DataFrame({"a": []}), "raw.apra_mysuper")
+
+    assert any(r.levelname == "ERROR" and "raw.apra_mysuper" in r.getMessage()
+               for r in caplog.records)
+
+
+def test_load_all_fails_without_truncating_when_mysuper_figures_are_all_blank(monkeypatch, sleeps):
+    # Mirrors APRA's post-Dec-2023 files: products are listed but every figure is blank,
+    # so _read_mysuper drops every row. The load must fail rather than truncate.
+    header_2a = ["Period*", "MySuper product name", "Fund name", "Fund ABN", "Fund type",
+                 "One-year net return (rep member) - Annualised",
+                 "Three year net return (rep member) - Annualised",
+                 "Five year net return (rep member) - Annualised",
+                 "Investment fees (rep member)", "Administration fees and costs (rep member)",
+                 "Total fees and costs (rep member)"]
+    table_2a = [["Table 2a"] + [None] * 10, [None] * 11, [None] * 11, [None] * 11, header_2a,
+                ["%", "-", "-", "-", "-", "%", "%", "%", "%", "%", "%"],
+                ["Dec-2023", "Balanced", "Test Fund", "12345678901", "Retail"] + [None] * 6]
+    table_1a = [["Table 1a", None, None, None], [None] * 4, [None] * 4,
+                ["Period*", "MySuper product name", "Fund ABN", "Total assets"],
+                ["Dec-2023", "Balanced", "12345678901", None]]
+    table_4 = [["Table 4", None, None, None], [None] * 4,
+               ["Period *", "MySuper product name", "Fund ABN", "Member accounts"]]
+    blank_workbook = _make_workbook({"Table 2a": table_2a, "Table 1a": table_1a, "Table 4": table_4})
+
+    monkeypatch.setattr(load_to_postgres, "create_engine", lambda *a, **k: _NoWriteEngine())
+    monkeypatch.setattr(load_to_postgres, "_create_raw_schema", lambda engine: None)
+    monkeypatch.setattr(load_to_postgres, "_read_raw_bytes",
+                        lambda run_date, filename, local: blank_workbook)
+
+    with pytest.raises(ValueError, match="0 rows for raw.apra_mysuper"):
+        load_to_postgres.load_all(run_date=date(2026, 1, 15), local=True)
+
+    assert sleeps == []  # a data problem is not retried like a dropped connection

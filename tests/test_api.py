@@ -7,6 +7,14 @@ No database or Claude access is needed: SQL generation and execution are monkeyp
 import psycopg2
 import psycopg2.errors
 import pytest
+
+# The API's own deps (requirements-api.txt) are optional for running the ingestion
+# tests; skip this module instead of erroring collection when they are absent.
+# CI installs them, so these tests still run there.
+pytest.importorskip("fastapi")
+pytest.importorskip("anthropic")
+pytest.importorskip("httpx")  # needed by fastapi.testclient
+
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
